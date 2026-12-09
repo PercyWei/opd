@@ -2,7 +2,7 @@
 
 创建时间 20261209 17:29:49 +0800
 
-最后修订时间 20261209 19:33:32 +0800
+最后修订时间 20261209 20:10:00 +0800
 
 同一批学生 completion token 在不同教师提示下逐 token 打分，用于检验 PI（privileged information，即随题提供的参考解）引起的 Style logprob 变化与 effort 提示变化的关系。默认学生和教师均为 Qwen3-4B。采样和 `verl_ref` 打分使用 verl，统计阶段可以在 macOS CPU 环境独立运行。
 
@@ -11,16 +11,16 @@
 在项目根目录使用示例配置。配置中的相对路径以执行目录为准。干跑只输出配置参数的路径和阶段顺序。设置 `PYTHONDONTWRITEBYTECODE=1` 可同时禁用 Python 的导入缓存写入。
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python \
+PYTHONDONTWRITEBYTECODE=1 uv run python \
   -m exploration.effort_pi_diagnostic run \
   --config src/exploration/effort_pi_diagnostic/config.example.yaml --dry-run
-PYTHONPATH=src .venv/bin/pytest src/exploration/effort_pi_diagnostic/tests
+uv run pytest src/exploration/effort_pi_diagnostic/tests
 ```
 
-原生运行使用 Linux CUDA 环境。推荐以官方 `verl` v0.10.0 配置 FSDP、vLLM 和 math extras。例如，在 verl v0.10.0 源码目录执行 `uv sync --frozen --all-packages --extra fsdp --extra vllm --extra math`，再使用该环境的 Python 从本项目根目录运行。驱动程序需可见 `n_gpus_per_node` 指定的 GPU。多节点运行在同一个 Ray 集群下设置 `RAY_ADDRESS` 和 `nnodes`。 [verl v0.10.0 安装说明](https://github.com/verl-project/verl/blob/v0.10.0/docs/start/install.rst)
+原生运行使用 Linux CUDA 主环境（已在根目录 `pyproject.toml` 与 `uv.lock` 统一锁定 `verl==0.8.0`、`torch==2.8.0`、`vllm==0.11.0` 与 `flash-attn==2.8.3`）：在项目根目录执行 `bash prepare_cuda_wheels.sh && uv sync --frozen` 准备环境。驱动程序需可见 `n_gpus_per_node` 指定的 GPU。多节点运行在同一个 Ray 集群下设置 `RAY_ADDRESS` 和 `nnodes`。
 
 ```sh
-CUDA_VISIBLE_DEVICES=0 PYTHONPATH=src python -m exploration.effort_pi_diagnostic run \
+CUDA_VISIBLE_DEVICES=0 uv run python -m exploration.effort_pi_diagnostic run \
   --config src/exploration/effort_pi_diagnostic/config.example.yaml
 ```
 

@@ -12,3 +12,4 @@ wandb/
 swanlog/
 docs/
 data/
+.wheels/

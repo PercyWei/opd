@@ -12,19 +12,19 @@
 
 ## 安装与 CPU 检查
 
-Python 3.11 或更高版本。CPU 环境可执行 CLI、配置检查、数据整理、数学答案验证、Reverse KL 运算与测试。
+Python 3.11（见 `.python-version`），主环境由 `uv` 锁死为 `verl==0.8.0` + `torch==2.8.0`（Linux x86_64 额外安装 `vllm==0.11.0` 与本地 `.wheels/` 中的 `flash-attn==2.8.3`；macOS 仅安装 CPU 与开发依赖）。PyPI 与 Python 镜像配置在 `~/.config/uv/uv.toml`。
 
 ```bash
-uv venv --python 3.11
-source .venv/bin/activate
-uv pip install --group dev -e .
-pytest
-ruff check .
-opd-math --help
-opd-math opd --config configs/opd_qwen3_4b_lora.yaml --dry-run
+bash prepare_cuda_wheels.sh
+uv sync
+uv run pytest
+uv run ruff check src tests
+uv run opd-math --help
+uv run opd-math opd --config configs/opd_qwen3_4b_lora.yaml --dry-run
+uv run python -m exploration.effort_pi_diagnostic run --config src/exploration/effort_pi_diagnostic/config.example.yaml --dry-run
 ```
 
-CUDA 训练与评估在 Linux 环境使用 `uv pip install -e '.[train]'`。使用 ZeRO 时安装 `'.[train,deepspeed]'`。TRL 支持范围为 0.29.1 至 2.0 之前的版本。TRL 的 vLLM extra 提供与当前安装的 TRL 对应的 vLLM 依赖约束。运行前根据 GPU 数量和显存设置 batch size、上下文长度与 vLLM 显存比例。各 `--dry-run` 命令只读取配置并输出执行参数。
+Linux CUDA 服务器同步锁定环境可执行 `bash prepare_cuda_wheels.sh && uv sync --frozen && uv pip check`。如需遗留的 TRL/DeepSpeed 流水线，可在独立环境按需安装 `trl>=0.29.1` 与 `deepspeed>=0.17`（勿与 `verl` 混装）。运行前根据 GPU 数量和显存设置 batch size、上下文长度与 vLLM 显存比例。各 `--dry-run` 命令只读取配置并输出执行参数。
 
 ## 数据与配置
 
