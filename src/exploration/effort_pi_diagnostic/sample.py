@@ -9,7 +9,7 @@ from dataclasses import asdict
 from itertools import accumulate
 from pathlib import Path
 
-from opd_math.config import EVAL_DATASET, TRAIN_DATASET
+from opd_math.config import EVAL_DATASET
 from opd_math.data.math_datasets import (
     EVAL_SPLIT,
     TRAIN_SPLIT,
@@ -285,14 +285,16 @@ def run_sample(
 ):
     logger = logger or StageLogger()
     out = config.output_dir
+    train_source = config.sample.train_source
+    eval_source = config.sample.eval_source
     manifest_path, rollout_path = out / "sample_manifest.json", out / "rollouts.jsonl"
     if (rows is None) != (held_out is None):
         raise ValueError("supply both training and held-out rows for an injected dataset")
     injected = any(value is not None for value in (tokenizer, sampler, rows))
     identity = {
         "student": config.student_name_or_path,
-        "source": [TRAIN_DATASET, TRAIN_SPLIT],
-        "held_out": [EVAL_DATASET, EVAL_SPLIT],
+        "source": [train_source, TRAIN_SPLIT],
+        "held_out": [eval_source, EVAL_SPLIT],
         "enable_thinking": config.enable_thinking,
         "max_model_len": config.max_model_len,
         "sample": asdict(config.sample),
@@ -327,9 +329,10 @@ def run_sample(
             logger.info("Sample cache hit", path=rollout_path, rollouts=manifest["rollout_count"])
             return manifest
 
-    with logger.stage("Load and stratify problems", dataset=TRAIN_DATASET, held_out=EVAL_DATASET):
+    with logger.stage("Load and stratify problems", dataset=train_source, held_out=eval_source):
         if rows is None:
-            rows, held_out = _load_training_rows(TRAIN_DATASET), load_math500()
+            rows = _load_training_rows(train_source)
+            held_out = load_math500() if eval_source == EVAL_DATASET else load_math500(eval_source)
         deduplicated, counts = deduplicate_training_rows(rows, held_out)
         problems, missing_answers = stratified_sample(
             deduplicated,

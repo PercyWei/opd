@@ -55,12 +55,13 @@ def run_eval(config, logger) -> dict:
     model = config.model
     evaluation = config.evaluation
     generation = config.generation
+    eval_source = config.data.eval_source
     output_dir = Path(evaluation.output_dir).expanduser()
     if output_dir.exists() and (not output_dir.is_dir() or any(output_dir.iterdir())):
         raise FileExistsError(f"evaluation output directory must be empty: {output_dir}")
 
-    with logger.stage("Load evaluation problems", dataset=EVAL_DATASET, split=EVAL_SPLIT):
-        rows = load_math500()
+    with logger.stage("Load evaluation problems", dataset=eval_source, split=EVAL_SPLIT):
+        rows = load_math500() if eval_source == EVAL_DATASET else load_math500(eval_source)
         ids = set()
         for row in rows:
             if any(

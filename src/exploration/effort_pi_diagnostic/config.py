@@ -8,6 +8,8 @@ import tempfile
 from dataclasses import dataclass, fields
 from pathlib import Path
 
+from opd_math.config import EVAL_DATASET, TRAIN_DATASET, validate_eval_source, validate_train_source
+
 from .conditions import CONDITIONS, DEFAULT_CONDITIONS, TEACHER_WRAPPER_VARIANTS
 
 
@@ -55,8 +57,14 @@ class SampleConfig:
     top_p: float = 0.95
     top_k: int = -1
     batch_size: int = 16
+    train_source: str = TRAIN_DATASET
+    eval_source: str = EVAL_DATASET
 
     def __post_init__(self):
+        _nonempty(self.train_source, "sample.train_source")
+        _nonempty(self.eval_source, "sample.eval_source")
+        validate_train_source(self.train_source, "sample.train_source")
+        validate_eval_source(self.eval_source, "sample.eval_source")
         _integer(self.seed, "sample.seed", 0)
         for name in ("n_problems", "rollouts_per_problem", "max_new_tokens", "batch_size"):
             _integer(getattr(self, name), f"sample.{name}", 1)

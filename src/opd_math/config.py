@@ -17,6 +17,29 @@ STAGES = (*TRAIN_STAGES, "eval")
 OPD_BACKENDS = ("auto", "trl_distillation", "policy_gradient_rkl")
 
 
+def is_local_dataset_path(source: str) -> bool:
+    if not isinstance(source, str) or not source.strip():
+        return False
+    path = Path(source).expanduser()
+    return (
+        path.suffix.lower() in (".json", ".jsonl", ".parquet")
+        or source.startswith(("/", "./", "../", "~/", "data/"))
+        or path.is_dir()
+    )
+
+
+def validate_train_source(source: str, field: str = "data.train_source") -> None:
+    if source not in (TRAIN_DATASET, HENDRYCKS_DATASET) and not is_local_dataset_path(source):
+        raise ValueError(
+            f"{field} must be a supported Hendrycks MATH source or local file/directory"
+        )
+
+
+def validate_eval_source(source: str, field: str = "data.eval_source") -> None:
+    if source != EVAL_DATASET and not is_local_dataset_path(source):
+        raise ValueError(f"{field} must be {EVAL_DATASET} or a local MATH-500 file/directory")
+
+
 @dataclass(frozen=True)
 class ModelConfig:
     name_or_path: str = STUDENT_MODEL
@@ -26,6 +49,7 @@ class ModelConfig:
 @dataclass(frozen=True)
 class DataConfig:
     train_source: str = TRAIN_DATASET
+    eval_source: str = EVAL_DATASET
 
 
 @dataclass(frozen=True)
@@ -145,9 +169,8 @@ def _validate(config):
     }.items():
         if not value.strip():
             raise ValueError(f"{field} must not be empty")
-    if data.train_source not in (TRAIN_DATASET, HENDRYCKS_DATASET):
-        if Path(data.train_source).suffix.lower() not in (".json", ".jsonl", ".parquet"):
-            raise ValueError("data.train_source must be a supported Hendrycks MATH source or file")
+    validate_train_source(data.train_source)
+    validate_eval_source(data.eval_source)
     for field, value in {
         "training.num_train_epochs": training.num_train_epochs,
         "training.per_device_train_batch_size": training.per_device_train_batch_size,

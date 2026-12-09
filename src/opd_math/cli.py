@@ -5,14 +5,16 @@ import os
 
 import yaml
 
-from opd_math.config import EVAL_DATASET, STAGES, TRAIN_STAGES, load_config
+from opd_math.config import STAGES, TRAIN_STAGES, load_config
 from opd_math.utils.logging import StageLogger
 
 
 def _run_training(command, config, logger):
     from opd_math.data.math_datasets import load_training_dataset
 
-    dataset = load_training_dataset(config.data.train_source, command, logger)
+    dataset = load_training_dataset(
+        config.data.train_source, command, logger, eval_source=config.data.eval_source
+    )
     from transformers.utils.logging import disable_progress_bar
 
     disable_progress_bar()
@@ -43,7 +45,7 @@ def _run_configured(args, logger):
         fields.update(
             dataset=config.data.train_source,
             split="train",
-            dedup_against=f"{EVAL_DATASET}:test",
+            dedup_against=f"{config.data.eval_source}:test",
             output_dir=config.training.output_dir,
             peft=config.peft.enabled,
             epochs=config.training.num_train_epochs,
@@ -54,7 +56,7 @@ def _run_configured(args, logger):
             fields.update(teacher=config.opd.teacher_name_or_path, backend=config.opd.backend)
     else:
         fields.update(
-            dataset=EVAL_DATASET,
+            dataset=config.data.eval_source,
             split="test",
             output_dir=config.evaluation.output_dir,
             samples_per_problem=config.evaluation.num_samples,

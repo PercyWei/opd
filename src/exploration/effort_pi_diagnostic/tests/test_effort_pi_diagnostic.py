@@ -3,6 +3,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+import datasets
 import numpy as np
 import pytest
 import torch
@@ -32,6 +33,7 @@ from exploration.effort_pi_diagnostic.conditions import (
     validate_assistant_suffix,
 )
 from exploration.effort_pi_diagnostic.config import (
+    SampleConfig,
     atomic_json,
     atomic_jsonl,
     atomic_text,
@@ -58,6 +60,7 @@ from exploration.effort_pi_diagnostic.verl_backend import (
     build_scoring_dataproto,
     extract_logprobs_from_dataproto,
 )
+from opd_math.data import math_datasets
 from opd_math.utils.logging import StageLogger
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config.example.yaml"
@@ -131,6 +134,26 @@ def test_config_validation_and_atomic_jsonl(tmp_path):
     assert read_jsonl(path) == rows
     assert set(tmp_path.iterdir()) == {path, config_path}
     assert fingerprint(rows[0]) == fingerprint({"a": "雪", "z": 0})
+
+
+@pytest.mark.parametrize(
+    ("train_source", "eval_source"),
+    [
+        ("train.parquet", "test.jsonl"),
+        ("data/raw/DigitalLearningGmbH-MATH-lighteval", "data/benchmarks/math-500"),
+    ],
+)
+def test_sample_config_accepts_local_sources(train_source, eval_source):
+    config = SampleConfig(train_source=train_source, eval_source=eval_source)
+    assert config.train_source == train_source
+    assert config.eval_source == eval_source
+
+
+@pytest.mark.parametrize("field", ["train_source", "eval_source"])
+@pytest.mark.parametrize("source", ["arbitrary", " ", None])
+def test_sample_config_rejects_invalid_sources(field, source):
+    with pytest.raises(ValueError, match=rf"sample\.{field} must be"):
+        SampleConfig(**{field: source})
 
 
 def test_rlcsd_teacher_wrapping_and_pi_cleaning():
@@ -468,6 +491,59 @@ def test_echo_uses_same_exact_prompt_and_completion_ids():
 
     scorer = VLLMEchoTeacherScorer(config, CodepointTokenizer(), provider)
     assert scorer.score([[2, 3], [7]], [[0, 4], [5]]) == [[-1, -2], [-3]]
+
+
+def test_sample_reads_local_parquet_and_symlinked_math500(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    train_source = Path("data/raw/DigitalLearningGmbH-MATH-lighteval")
+    eval_source = Path("data/benchmarks/math-500")
+    (train_source / "data").mkdir(parents=True)
+    eval_source.mkdir(parents=True)
+    row = {"problem": "Keep me", "solution": r"\boxed{2}", "type": "Algebra", "level": "Level 1"}
+    datasets.Dataset.from_list([row, {**row, "problem": "Held out"}]).to_parquet(
+        train_source / "data/train-00000-of-00001.parquet"
+    )
+    raw_eval = Path("data/raw/math-500/test.jsonl")
+    atomic_jsonl(raw_eval, [{"problem": "HELD   OUT"}])
+    (eval_source / "test.jsonl").symlink_to("../../raw/math-500/test.jsonl")
+
+    load_dataset = datasets.load_dataset
+
+    def load_local_dataset(builder, **kwargs):
+        assert builder in {"parquet", "json"}, f"Unexpected remote dataset {builder}"
+        return load_dataset(builder, cache_dir=tmp_path / "datasets-cache", **kwargs)
+
+    monkeypatch.setattr(datasets, "load_dataset", load_local_dataset)
+    monkeypatch.setattr(math_datasets, "EVAL_SIZE", 1)
+    config = replace(
+        load_config(EXAMPLE),
+        output_dir=tmp_path / "outputs",
+        sample=SampleConfig(
+            n_problems=1,
+            rollouts_per_problem=1,
+            train_source=str(train_source),
+            eval_source=str(eval_source),
+        ),
+    )
+    tokenizer = CodepointTokenizer()
+
+    class Sampler:
+        def sample(self, prompts):
+            completion = [*tokenizer.encode(r"</think>\boxed{2}"), tokenizer.eos_token_id]
+            return [
+                {"prompt_token_ids": prompt, "completion_token_ids": completion}
+                for prompt in prompts
+            ]
+
+    result = run_sample(config, tokenizer=tokenizer, sampler=Sampler())
+    assert result["request"]["source"] == [str(train_source), "train"]
+    assert result["request"]["held_out"] == [str(eval_source), "test"]
+    assert result["dataset_counts"]["held_out_duplicates"] == 1
+    assert result["statuses"]["verified_correct"] == 1
+    assert [item["problem"] for item in read_jsonl(config.output_dir / "rollouts.jsonl")] == [
+        "Keep me"
+    ]
+    assert f"dataset={train_source} held_out={eval_source}" in capsys.readouterr().out
 
 
 def test_stage_pipeline_cache_resume_overflow_and_cpu_analysis(tmp_path):

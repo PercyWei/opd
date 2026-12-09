@@ -4,7 +4,13 @@ import pytest
 import yaml
 
 from opd_math.cli import main
-from opd_math.config import EVAL_DATASET, STUDENT_MODEL, TRAIN_DATASET, load_config
+from opd_math.config import (
+    EVAL_DATASET,
+    STUDENT_MODEL,
+    TRAIN_DATASET,
+    is_local_dataset_path,
+    load_config,
+)
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 
@@ -15,6 +21,7 @@ def test_all_example_configs_load():
     for path in paths:
         config = load_config(path)
         assert config.data.train_source == TRAIN_DATASET
+        assert config.data.eval_source == EVAL_DATASET
         assert config.generation.top_k == 20
 
     assert (
@@ -38,7 +45,9 @@ def test_non_thinking_defaults_and_overrides(tmp_path):
 @pytest.mark.parametrize(
     ("updates", "message"),
     [
-        ({"data": {"eval_source": "arbitrary"}}, "Unknown data fields"),
+        ({"data": {"unknown_field": "arbitrary"}}, "Unknown data fields"),
+        ({"data": {"eval_source": "arbitrary"}}, "MATH-500"),
+        ({"data": {"eval_source": TRAIN_DATASET}}, "MATH-500"),
         ({"data": {"train_source": EVAL_DATASET}}, "supported Hendrycks MATH source"),
         ({"model": {"enable_thinking": "true"}}, "model.enable_thinking"),
         ({"generation": {"top_p": 2}}, "generation.top_p"),
@@ -54,14 +63,49 @@ def test_config_rejects_invalid_contract(tmp_path, updates, message):
         load_config(path)
 
 
-def test_dry_run_skips_training_and_logs_data(capsys, monkeypatch):
+@pytest.mark.parametrize(
+    ("train_source", "eval_source"),
+    [
+        ("train.PARQUET", "test.jsonl"),
+        ("data/raw/DigitalLearningGmbH-MATH-lighteval", "data/benchmarks/math-500"),
+        ("./training", "~/benchmarks/math-500"),
+        ("/datasets/training", "../benchmarks/math-500"),
+    ],
+)
+def test_config_accepts_local_dataset_sources(tmp_path, train_source, eval_source):
+    path = tmp_path / "config.yaml"
+    data = {"train_source": train_source, "eval_source": eval_source}
+    path.write_text(yaml.safe_dump({"stage": "sft", "data": data}), encoding="utf-8")
+    config = load_config(path)
+    assert config.data.train_source == train_source
+    assert config.data.eval_source == eval_source
+
+
+def test_local_dataset_path_recognizes_existing_relative_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "snapshot").mkdir()
+    assert is_local_dataset_path("snapshot")
+    for source in (EVAL_DATASET, "arbitrary", "", "  ", None):
+        assert not is_local_dataset_path(source)
+
+
+@pytest.mark.parametrize("eval_source", [EVAL_DATASET, "data/benchmarks/math-500"])
+def test_dry_run_skips_training_and_logs_data(tmp_path, capsys, monkeypatch, eval_source):
     def unexpected_run(*args):
         pytest.fail("dry-run entered training")
 
     monkeypatch.setattr("opd_math.cli._run_training", unexpected_run)
-    config = CONFIGS / "opd_qwen3_4b_lora.yaml"
+    config = tmp_path / "config.yaml"
+    config.write_text(f"stage: opd\ndata:\n  eval_source: {eval_source}\n", encoding="utf-8")
     assert main(["opd", "--config", str(config), "--dry-run"]) == 0
     log = capsys.readouterr().out
     assert f"dataset={TRAIN_DATASET}" in log
-    assert f"dedup_against={EVAL_DATASET}:test" in log
+    assert f"dedup_against={eval_source}:test" in log
     assert "elapsed_seconds=" in log
+
+
+def test_eval_dry_run_logs_local_dataset(tmp_path, capsys):
+    config = tmp_path / "config.yaml"
+    config.write_text("stage: eval\ndata:\n  eval_source: test.jsonl\n", encoding="utf-8")
+    assert main(["eval", "--config", str(config), "--dry-run"]) == 0
+    assert "dataset=test.jsonl" in capsys.readouterr().out

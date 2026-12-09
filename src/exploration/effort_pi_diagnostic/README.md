@@ -2,7 +2,7 @@
 
 创建时间 20261209 17:29:49 +0800
 
-最后修订时间 20261209 17:36:28 +0800
+最后修订时间 20261209 19:33:32 +0800
 
 同一批学生 completion token 在不同教师提示下逐 token 打分，用于检验 PI（privileged information，即随题提供的参考解）引起的 Style logprob 变化与 effort 提示变化的关系。默认学生和教师均为 Qwen3-4B。采样和 `verl_ref` 打分使用 verl，统计阶段可以在 macOS CPU 环境独立运行。
 
@@ -25,6 +25,8 @@ CUDA_VISIBLE_DEVICES=0 PYTHONPATH=src python -m exploration.effort_pi_diagnostic
 ```
 
 `run` 顺序执行 `sample`、`score`、`analyze`。将子命令替换为对应阶段即可单独运行。将采样与打分产物复制到 CPU 环境中配置的 `output_dir` 后，可用 `.venv/bin/python` 单独执行 `analyze`，其中分析模块的第三方依赖仅为 NumPy。
+
+`sample.train_source` 指定采样训练集，`sample.eval_source` 指定用于去重的 MATH-500。两者可使用受支持的 Hugging Face 仓库 ID、本地 JSON、JSONL 或 Parquet 文件，或本地目录，例如 `data/raw/DigitalLearningGmbH-MATH-lighteval` 和 `data/benchmarks/math-500`。
 
 - `worker_impl: auto` 自动解析已安装的 worker。v0.10.0 走 engine reference worker 与 verl 原生异步 vLLM replica。同步 rollout 的旧版 verl 可用 `worker_impl: fsdp`。BF16/FSDP2、`param_offload` 和固定或动态 microbatch 按 `verl` 配置。旧版动态打分的预算 `log_prob_max_token_len_per_gpu` 应覆盖 `max_model_len + sample.max_new_tokens` 的物理填充宽度。
 - `colocate_rollout_and_ref: true` 在 `run` 中将 rollout 和 reference worker 放入同一 GPU 资源池。启用时为两个模型和 vLLM cache 预留显存。默认分阶段释放 GPU。

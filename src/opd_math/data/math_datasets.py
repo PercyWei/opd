@@ -1,7 +1,13 @@
 import unicodedata
 from pathlib import Path
 
-from opd_math.config import EVAL_DATASET, HENDRYCKS_DATASET, TRAIN_DATASET, TRAIN_STAGES
+from opd_math.config import (
+    EVAL_DATASET,
+    HENDRYCKS_DATASET,
+    TRAIN_DATASET,
+    TRAIN_STAGES,
+    is_local_dataset_path,
+)
 from opd_math.data.prompts import build_prompt
 from opd_math.rewards.math_verifier import extract_boxed_answer
 
@@ -57,11 +63,55 @@ def deduplicate_training_rows(training_rows, held_out_rows):
     }
 
 
-def load_math500():
+def _resolve_local_dataset_files(source: str, split: str) -> tuple[str, list[str]]:
+    path = Path(source).expanduser()
+    if path.is_file():
+        builder = _FILE_BUILDERS.get(path.suffix.lower())
+        if builder is None:
+            raise ValueError(f"unsupported dataset file format: {path}")
+        return builder, [str(path)]
+    if path.is_dir():
+        patterns = {
+            TRAIN_SPLIT: (
+                "data/train*.parquet",
+                "train*.parquet",
+                "train.jsonl",
+                "train.json",
+                "train*.jsonl",
+            ),
+            EVAL_SPLIT: (
+                "test.jsonl",
+                "test.json",
+                "data/test*.parquet",
+                "test*.parquet",
+                "test*.jsonl",
+            ),
+        }
+        for pattern in patterns.get(split, ()):
+            if "*" in pattern:
+                matched = sorted(path.glob(pattern))
+            else:
+                file = path / pattern
+                matched = [file] if file.is_file() else []
+            if matched:
+                return _FILE_BUILDERS[Path(pattern).suffix], [str(file) for file in matched]
+        raise FileNotFoundError(f"no {split} dataset files found under {path}")
+    if is_local_dataset_path(source):
+        raise FileNotFoundError(path)
+    raise ValueError(
+        f"dataset source must be a local JSON/JSONL/Parquet file or directory: {source}"
+    )
+
+
+def load_math500(source: str = EVAL_DATASET):
     from datasets import disable_progress_bars, load_dataset
 
     disable_progress_bars()
-    dataset = load_dataset(EVAL_DATASET, split=EVAL_SPLIT)
+    if source == EVAL_DATASET:
+        dataset = load_dataset(EVAL_DATASET, split=EVAL_SPLIT)
+    else:
+        builder, files = _resolve_local_dataset_files(source, EVAL_SPLIT)
+        dataset = load_dataset(builder, data_files={EVAL_SPLIT: files}, split=EVAL_SPLIT)
     if len(dataset) != EVAL_SIZE:
         raise ValueError(
             f"{EVAL_DATASET}/{EVAL_SPLIT}: expected {EVAL_SIZE} rows, found {len(dataset)}"
@@ -79,19 +129,11 @@ def _load_training_rows(source: str):
         return concatenate_datasets(
             [load_dataset(source, name=subject, split=TRAIN_SPLIT) for subject in MATH_SUBJECTS]
         )
-    path = Path(source).expanduser()
-    if path.suffix.lower() not in _FILE_BUILDERS:
-        raise ValueError(
-            f"training source must be {TRAIN_DATASET}, {HENDRYCKS_DATASET}, or a local JSON/JSONL/Parquet file"
-        )
-    if not path.is_file():
-        raise FileNotFoundError(path)
-    return load_dataset(
-        _FILE_BUILDERS[path.suffix.lower()], data_files=str(path), split=TRAIN_SPLIT
-    )
+    builder, files = _resolve_local_dataset_files(source, TRAIN_SPLIT)
+    return load_dataset(builder, data_files={TRAIN_SPLIT: files}, split=TRAIN_SPLIT)
 
 
-def load_training_dataset(source: str, stage: str, logger):
+def load_training_dataset(source: str, stage: str, logger, eval_source: str = EVAL_DATASET):
     from datasets import Dataset
 
     if stage not in TRAIN_STAGES:
@@ -100,11 +142,11 @@ def load_training_dataset(source: str, stage: str, logger):
         "Load training and held-out problems",
         source=source,
         split=TRAIN_SPLIT,
-        held_out=EVAL_DATASET,
+        held_out=eval_source,
         held_out_split=EVAL_SPLIT,
     ):
         training_rows = _load_training_rows(source)
-        held_out_rows = load_math500()
+        held_out_rows = load_math500() if eval_source == EVAL_DATASET else load_math500(eval_source)
     with logger.stage("Deduplicate and prepare training rows", stage_name=stage):
         rows, counts = deduplicate_training_rows(training_rows, held_out_rows)
         prepared = []

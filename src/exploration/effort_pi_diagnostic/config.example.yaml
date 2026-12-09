@@ -5,6 +5,8 @@ max_model_len: 16384
 enable_thinking: true
 
 sample:
+  train_source: DigitalLearningGmbH/MATH-lighteval  # 本地 data/raw/DigitalLearningGmbH-MATH-lighteval
+  eval_source: HuggingFaceH4/MATH-500  # 本地 data/benchmarks/math-500
   seed: 42
   n_problems: 160
   rollouts_per_problem: 2
