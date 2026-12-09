@@ -1,0 +1,15 @@
+stage: grpo
+model:
+  name_or_path: outputs/sft_grpo_lora/sft/merged
+training:
+  output_dir: outputs/sft_grpo_lora/grpo
+  learning_rate: 5.0e-6
+generation:
+  max_completion_length: 2048
+  num_generations: 4
+vllm:
+  use_vllm: true
+  vllm_mode: colocate
+peft:
+  enabled: true
+  merge_lora_after_train: true

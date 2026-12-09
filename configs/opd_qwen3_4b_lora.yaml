@@ -1,0 +1,15 @@
+stage: opd
+training:
+  output_dir: outputs/opd_lora/train
+  learning_rate: 5.0e-6
+generation:
+  max_completion_length: 2048
+vllm:
+  use_vllm: true
+  vllm_mode: colocate
+peft:
+  enabled: true
+  merge_lora_after_train: true
+opd:
+  backend: auto
+  teacher_name_or_path: Qwen/Qwen3-8B

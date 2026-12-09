@@ -1,0 +1,46 @@
+student_name_or_path: Qwen/Qwen3-4B
+teacher_name_or_path: Qwen/Qwen3-4B
+output_dir: src/exploration/effort_pi_diagnostic/outputs/qwen3_4b
+max_model_len: 16384
+enable_thinking: true
+
+sample:
+  seed: 42
+  n_problems: 160
+  rollouts_per_problem: 2
+  max_new_tokens: 4096
+  temperature: 0.7
+  top_p: 0.95
+  top_k: -1
+  batch_size: 16
+
+score:
+  conditions: [base, base+PI, LT, HT, LT+PI, HT+PI, wrong_PI, len_matched_irrelevant_PI]
+  wrapper: neutral
+  pi_max_tokens: 2048
+  wrong_pi_k: 4
+  batch_size: 16
+  noise_repeats: 0
+  noise_atol: 0.02
+  vllm_base_url: http://127.0.0.1:8000
+  vllm_timeout: 120
+
+analysis:
+  bootstrap_replicates: 500
+  bootstrap_seed: 42
+  epsilon: 0.001
+  task_anchors_path: null
+
+verl:
+  n_gpus_per_node: 1
+  nnodes: 1
+  rollout_name: vllm
+  tensor_model_parallel_size: 1
+  gpu_memory_utilization: 0.6
+  log_prob_micro_batch_size_per_gpu: 1
+  use_dynamic_bsz: true
+  log_prob_max_token_len_per_gpu: 32768
+  param_offload: false
+  worker_impl: auto
+  scoring_backend: verl_ref
+  colocate_rollout_and_ref: false

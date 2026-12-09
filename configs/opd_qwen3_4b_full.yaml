@@ -1,0 +1,14 @@
+stage: opd
+training:
+  output_dir: outputs/opd_full/train
+  learning_rate: 1.0e-6
+generation:
+  max_completion_length: 2048
+vllm:
+  use_vllm: true
+  vllm_mode: colocate
+peft:
+  enabled: false
+opd:
+  backend: auto
+  teacher_name_or_path: Qwen/Qwen3-14B

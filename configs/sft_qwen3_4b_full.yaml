@@ -1,0 +1,7 @@
+stage: sft
+training:
+  output_dir: outputs/sft_grpo_full/sft
+  learning_rate: 1.0e-5
+  max_length: 4096
+peft:
+  enabled: false

@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "opd-math"
+version = "0.1.0"
+description = "Comparable Qwen3 math post-training and held-out evaluation with TRL and vLLM"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["PyYAML>=6", "datasets>=3.6", "math-verify[antlr4_13_2]>=0.8,<2"]
+
+[project.optional-dependencies]
+train = [
+    "accelerate>=1.6",
+    "peft>=0.17",
+    "trl[vllm]>=0.29.1,<2; sys_platform == 'linux'",
+]
+deepspeed = ["deepspeed>=0.17; sys_platform == 'linux'"]
+
+[dependency-groups]
+dev = ["torch>=2.6", "pytest>=8", "ruff>=0.11"]
+
+[project.scripts]
+opd-math = "opd_math.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/opd_math"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

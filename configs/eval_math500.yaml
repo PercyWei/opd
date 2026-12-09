@@ -1,0 +1,13 @@
+stage: eval
+model:
+  name_or_path: Qwen/Qwen3-4B
+  enable_thinking: true
+training:
+  seed: 42
+  bf16: true
+generation:
+  max_completion_length: 4096
+evaluation:
+  output_dir: outputs/eval
+  num_samples: 1
+  tensor_parallel_size: 1
