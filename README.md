@@ -1,7 +1,7 @@
 # 20261207_opd-math
 
 创建时间：20261207 15:17:44 Asia/Shanghai  
-最后修订时间：20261207 15:24:21 Asia/Shanghai
+最后修订时间：20261210 10:20:58 Asia/Shanghai
 
 框架以 `Qwen/Qwen3-4B` 为 student，通过 TRL 和 vLLM 运行两条独立的后训练流水线，并在相同的 MATH-500 评估设置下做逐题比较。
 
@@ -25,6 +25,8 @@ uv run python -m exploration.effort_pi_diagnostic run --config src/exploration/e
 ```
 
 Linux CUDA 服务器同步锁定环境可执行 `bash prepare_cuda_wheels.sh && uv sync --frozen && uv pip check`。如需遗留的 TRL/DeepSpeed 流水线，可在独立环境按需安装 `trl>=0.29.1` 与 `deepspeed>=0.17`（勿与 `verl` 混装）。运行前根据 GPU 数量和显存设置 batch size、上下文长度与 vLLM 显存比例。各 `--dry-run` 命令只读取配置并输出执行参数。
+
+用 `bash src/exploration/effort_pi_diagnostic/scripts/dashboard.sh` 启动 Effort/PI 诊断看板。 [看板使用说明](src/exploration/effort_pi_diagnostic/README.md#看板)
 
 ## 数据与配置
 

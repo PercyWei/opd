@@ -2,7 +2,7 @@
 
 创建时间 20261209 17:29:49 +0800
 
-最后修订时间 20261209 20:10:00 +0800
+最后修订时间 20261210 10:20:58 +0800
 
 同一批学生 completion token 在不同教师提示下逐 token 打分，用于检验 PI（privileged information，即随题提供的参考解）引起的 Style logprob 变化与 effort 提示变化的关系。默认学生和教师均为 Qwen3-4B。采样和 `verl_ref` 打分使用 verl，统计阶段可以在 macOS CPU 环境独立运行。
 
@@ -57,3 +57,13 @@ Stage 3 采用六核心条件均可用的配对轨迹，按 `<think>` 和回答�
 - `summary.json` 保存汇总、覆盖率、区间、判定和 G-OPD 敏感度。
 - `report.md` 记录结果、门槛和缺失条件计数。
 - `stratified_metrics.tsv` 保存分层效应。`top_tokens.tsv` 保存原始信号和 OOF 残差的 Top-20 采样位置、token 类别及符号翻转。
+
+## 看板
+
+在项目根目录启动 Streamlit，在浏览器打开 `http://127.0.0.1:8501`。省略 `--input-root` 时扫描 `outputs`，也可指定多个运行的父目录、单个运行目录或 `summary.json`。
+
+```sh
+bash src/exploration/effort_pi_diagnostic/scripts/dashboard.sh --input-root outputs/effort_pi_qwen3_4b
+```
+
+若在远程服务器启动，从本机执行 `ssh -L 8501:127.0.0.1:8501 <host>`，再打开同一浏览器地址。也可将 `summary.json`、`stratified_metrics.tsv`、`top_tokens.tsv`、`sample_manifest.json` 和 `score_manifest.json` 复制到本机的同一运行目录，使用该目录启动。需要查看单条轨迹时，再复制 `rollouts.jsonl`。复制新产物后可点击侧栏的「刷新最新磁盘数据」。
