@@ -1,0 +1,45 @@
+# 从仓库根目录运行。OPENAI_API_KEY 由 shell 或密钥管理器提供。
+# cfg=src/exploration/entropy_flow_spotcheck/config.example.yaml
+# mod=exploration.entropy_flow_spotcheck
+# PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m "$mod" run --config "$cfg" --dry-run
+# export OPENAI_BASE_URL=https://api.openai.com/v1
+# .venv/bin/python -m "$mod" run --config "$cfg"
+# 单独续评或合并人工标签
+# .venv/bin/python -m "$mod" judge --config "$cfg" --swap-order
+# .venv/bin/python -m "$mod" analyze --config "$cfg" --human-csv /path/to/annotated.csv
+model_name_or_path: Qwen/Qwen3-4B
+sample_dir: outputs/effort_pi_qwen3_4b
+output_dir: outputs/entropy_flow_qwen3_4b
+max_model_len: 16384
+enable_thinking: true
+device: cuda
+seed: 42
+
+score:
+  chunk_size: 64
+  top_k: 10
+  pi_max_tokens: 2048
+  wrapper: neutral
+  min_prefix_tokens: 0
+  include_irrelevant_pi: false
+
+select:
+  per_stratum: 75
+  controls: 50
+  max_per_rollout: 2
+  max_per_problem: 3
+  min_token_gap: 16
+
+expand:
+  max_continuation_tokens: 48
+  enable_pi_control_expand: false
+
+judge:
+  model: gpt-4o
+  base_url_env: OPENAI_BASE_URL
+  api_key_env: OPENAI_API_KEY
+  concurrency: 4
+  requests_per_minute: 60
+  timeout_seconds: 90
+  max_retries: 3
+  swap_order_fraction: 0.25
