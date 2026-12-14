@@ -1,6 +1,8 @@
 """本地合成样本覆盖从检索到逐题统计的完整协议，不下载权重或数据。"""
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -8,11 +10,20 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import yaml
 
-from exploration.effort_pi_diagnostic.config import atomic_json, atomic_jsonl, read_jsonl
+from exploration.effort_pi_diagnostic.config import (
+    atomic_json,
+    atomic_jsonl,
+    file_fingerprint,
+    fingerprint,
+    read_jsonl,
+)
 from exploration.prefix_exemplar_routing.analyze import analyze, run_analyze
+from exploration.prefix_exemplar_routing.ceiling import run_ceiling
 from exploration.prefix_exemplar_routing.cli import main
 from exploration.prefix_exemplar_routing.config import (
     AnalyzeConfig,
@@ -20,6 +31,11 @@ from exploration.prefix_exemplar_routing.config import (
     PathsConfig,
     RoutingConfig,
     ScoringConfig,
+    read_samples,
+)
+from exploration.prefix_exemplar_routing.hard_pool import (
+    prepare_hard_datasets,
+    screen_hard_rollouts,
 )
 from exploration.prefix_exemplar_routing.intervene import copying_diagnostics, run_intervene
 from exploration.prefix_exemplar_routing.prompts import (
@@ -36,6 +52,7 @@ from exploration.prefix_exemplar_routing.score import (
     run_score,
     score_prefixes,
 )
+from opd_math.data.math_datasets import normalize_problem
 from opd_math.data.prompts import build_prompt
 
 EXAMPLE = Path(__file__).parents[1] / "config.example.yaml"
@@ -124,6 +141,7 @@ def test_yaml_round_trip_and_strict_validation(tmp_path, config):
         "retrieval: {dedup_threshold: .nan}",
         "retrieval: {neighbor_topk: 0}",
         "retrieval: {min_sim_neighbor: 0.96}",
+        "retrieval: {match_level: 1}",
         "retrieval: {max_sim_placebo: 0.5}",
         "wrapper: {style: unknown}",
         "scoring: {intervention_positions: []}",
@@ -158,10 +176,16 @@ def test_dry_run_all_stages_and_cpu_imports(config, tmp_path, capsys):
 import sys
 from exploration.prefix_exemplar_routing.cli import main
 main(['run', '--config', sys.argv[1], '--dry-run'])
+main(['ceiling', '--config', sys.argv[1], '--dry-run'])
+for name in ('prepare-hard', 'screen-hard'):
+    main([name, '--output-dir', sys.argv[2], '--dry-run'])
 assert not set(sys.modules) & {'torch', 'transformers', 'vllm', 'sentence_transformers'}
 """
-    output = subprocess.check_output([sys.executable, "-B", "-c", code, path], text=True)
+    output = subprocess.check_output(
+        [sys.executable, "-B", "-c", code, path, config.paths.output_dir], text=True
+    )
     assert "Synthetic plan" in output
+    assert "ceiling" in output and "prepare-hard" in output and "screen-hard" in output
     assert not config.paths.output_dir.exists()
 
 
@@ -588,3 +612,466 @@ def test_problem_bootstrap_and_covariate_control(config):
         row["student_entropy_mean"] = int(row["nf_high"])
     singular, _ = analyze(scores, outcomes, cfg)
     assert singular["positions"]["4"]["regression"]["adjusted_gap"] is None
+
+
+def test_dataset_script_download_skip_repair_and_force(tmp_path):
+    script = tmp_path / "scripts/prepare_datasets.sh"
+    script.parent.mkdir()
+    shutil.copy(EXAMPLE.parents[3] / "scripts/prepare_datasets.sh", script)
+    assert os.access(script, os.X_OK)
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for tool in ("bash", "cat", "dirname", "ln", "mkdir", "unlink"):
+        (tools / tool).symlink_to(shutil.which(tool))
+    fake = tools / "modelscope"
+    fake.write_text(
+        """#!/bin/bash
+set -eu
+echo "$0 $*" >> calls
+while [[ "$1" != --local-dir ]]; do shift; done
+case "$2" in
+  */math-lighteval) mkdir -p "$2/data"; > "$2/data/train-00000-of-00001.parquet" ;;
+  */math-500|*/omni-math) > "$2/test.jsonl" ;;
+  */aime-2024) > "$2/aime_2024_problems.parquet" ;;
+  */aime-2025) > "$2/aime2025-I.jsonl"; > "$2/aime2025-II.jsonl" ;;
+  */deepscaler-preview) > "$2/deepscaler.json" ;;
+  *) exit 1 ;;
+esac
+"""
+    )
+    fake.chmod(0o755)
+    for name in ("hf", "uv", "uvx"):
+        shutil.copy(fake, tools / name)
+
+    def run(*args):
+        return subprocess.check_output(
+            [script, *args], env={**os.environ, "PATH": str(tools)}, cwd=tools, text=True
+        )
+
+    assert len(run("--list").splitlines()) == 6
+    assert "--source" in run("--help") and not (tmp_path / "data").exists()
+    assert "elapsed=" in run()
+    calls = tmp_path / "calls"
+    assert len(calls.read_text().splitlines()) == 6
+    assert "modelscope download AI-ModelScope/MATH-lighteval" in calls.read_text()
+    raw, bench = tmp_path / "data/raw", tmp_path / "data/benchmarks"
+    links = [
+        "math-500/test.jsonl",
+        "omni-math/test.jsonl",
+        "aime-2024/aime_2024_problems.parquet",
+        "aime-2025/aime2025-I.jsonl",
+        "aime-2025/aime2025-II.jsonl",
+    ]
+    assert sorted(p for p in bench.rglob("*") if p.is_symlink()) == sorted(bench / s for s in links)
+    for path in links:
+        assert os.readlink(bench / path) == f"../../raw/{path}"
+        assert (bench / path).samefile(raw / path)
+    (bench / links[0]).unlink()
+    (bench / links[0]).symlink_to("broken")
+    (raw / links[2]).unlink()
+    alternate = raw / "aime-2024/data/train-00000-of-00001.parquet"
+    alternate.parent.mkdir()
+    alternate.touch()
+    run()
+    assert len(calls.read_text().splitlines()) == 6
+    assert (bench / links[0]).samefile(raw / links[0])
+    assert (bench / "aime-2024" / alternate.name).samefile(alternate)
+    assert not (bench / links[2]).is_symlink()
+    run("--source", "hf", "--force", "math-500")
+    assert "hf download HuggingFaceH4/MATH-500" in calls.read_text().splitlines()[-1]
+    fake.unlink()
+    (tools / "hf").unlink()
+    (raw / links[-1]).unlink()
+    run("aime-2025")
+    assert "uvx --from modelscope modelscope download opencompass/AIME2025" in calls.read_text()
+    run("--source", "hf", "--force", "omni-math")
+    assert "uv run hf download KbsdJames/Omni-MATH" in calls.read_text()
+
+
+def test_prepare_hard_datasets_sampling_and_pool_exclusions(tmp_path, monkeypatch):
+    raw, out = tmp_path / "raw", tmp_path / "prepared"
+    path = raw / "aime-2024/aime_2024_problems.parquet"
+    path.parent.mkdir(parents=True)
+    table = pa.Table.from_pylist([{"ID": 1, "Problem": "Aime A", "Solution": "Work", "Answer": 0}])
+    pq.write_table(table, path)
+    for part in ("I", "II"):
+        atomic_jsonl(raw / f"aime-2025/aime2025-{part}.jsonl", [{"question": part, "answer": "4"}])
+    base = {
+        "problem": "Good",
+        "answer": "7",
+        "solution": "Work",
+        "domain": ["Algebra"],
+        "source": "contest",
+        "difficulty": 5.0,
+    }
+    excluded = [
+        "YES!",
+        "no",
+        "True",
+        "false",
+        "prove it",
+        "for all x",
+        "none",
+        "impossible",
+        " ",
+        "q" * 31,
+        "unverified",
+    ]
+    omni = [
+        base,
+        dict(base, problem="Other"),
+        dict(base, problem="Six", difficulty=6),
+        dict(base, problem="Seven", difficulty=7),
+        dict(base, problem=" AIME   A "),
+        dict(base, problem="Easy", difficulty=3.99),
+        dict(base, problem="Pool", difficulty=4),
+        *[dict(base, problem=f"Bad {i}", answer=ans) for i, ans in enumerate(excluded)],
+    ]
+    atomic_jsonl(raw / "omni-math/test.jsonl", omni)
+    atomic_jsonl(raw / "math-500/test.jsonl", [{"problem": "held OUT"}])
+    atomic_json(
+        raw / "deepscaler-preview/deepscaler.json",
+        [
+            {"problem": p, "solution": "Work", "answer": "12"}
+            for p in (
+                "pool",
+                "aime a",
+                " II ",
+                "Held out",
+                FIXED_EXEMPLAR["problem"],
+                "Ｓeven",
+                "Deep",
+                "DEEP",
+                "  ",
+            )
+        ]
+        + [dict(base, problem="Blank", solution="")],
+    )
+    monkeypatch.setattr(
+        "exploration.prefix_exemplar_routing.hard_pool.verify_answer",
+        lambda pred, gold: pred == gold and pred != "unverified",
+    )
+    quotas = ((5, 6, 1), (6, 7, 5), (7, 8, 1))
+    result = prepare_hard_datasets(raw, out, omni_strata=quotas)
+    assert result == prepare_hard_datasets(raw, out, omni_strata=quotas)
+    assert result == json.loads((out / "preparation.json").read_text())
+    assert result["strata"] == {
+        "aime_2024": 1,
+        "aime_2025": 2,
+        "omni_5_6": 1,
+        "omni_6_7": 1,
+        "omni_7_8": 1,
+    }
+    candidates, pool = [
+        read_jsonl(out / f"{name}.jsonl") for name in ("candidates", "exemplar_pool")
+    ]
+    assert result["candidate_count"] == len(candidates) == 6
+    assert result["pool_count"] == len(pool)
+    assert result["exemplar_pool_sha256"] == file_fingerprint(out / "exemplar_pool.jsonl")
+    assert result["candidates_sha256"] == file_fingerprint(out / "candidates.jsonl")
+    assert candidates[0]["answer"] == "0"
+    assert candidates[1]["source"] == "aime-2025" and not candidates[1]["solution"]
+    assert not any(r["problem"].startswith("Bad") for r in candidates)
+    all_rows = candidates + pool
+    assert len({r["problem_id"] for r in all_rows}) == len(all_rows)
+    for row in all_rows:
+        assert row["problem_id"] == fingerprint(normalize_problem(row["problem"]))
+        assert row["level"] == "competition"
+    keys = {normalize_problem(r["problem"]) for r in pool}
+    assert {"pool", "deep"} <= keys and len(keys & {"good", "other"}) == 1
+    assert not keys & {
+        "easy",
+        "held out",
+        "blank",
+        "",
+        normalize_problem(FIXED_EXEMPLAR["problem"]),
+    }
+    path.unlink()
+    main(["prepare-hard", "--raw-dir", str(raw), "--output-dir", str(out), "--dry-run"])
+    only_omni = prepare_hard_datasets(raw, out, include_aime=False)
+    assert set(only_omni["strata"]) == {"omni_5_6", "omni_6_7", "omni_7_8"}
+    assert only_omni["strata"]["omni_5_6"] == 3
+
+
+class ScreeningTokenizer(Tokenizer):
+    def decode(self, ids, **kwargs):
+        pieces = {14: r"\boxed{17}", 15: "missing\nanswer", 999: "<eos>"}
+        return "".join(pieces[i] if i in pieces else Tokenizer.decode(self, [i]) for i in ids)
+
+
+def _screen(tmp_path, strata, outcomes, target=150, batch=3):
+    candidates = tmp_path / "candidates.jsonl"
+    atomic_jsonl(
+        candidates,
+        [
+            {
+                "problem_id": str(i),
+                "problem": f"Question {i}",
+                "level": "competition",
+                "type": "Algebra",
+                "answer": "42",
+                "stratum": name,
+                "solution": "Work",
+                "source": "omni-math",
+                "difficulty": 5,
+            }
+            for i, name in enumerate(strata)
+        ],
+    )
+    generated = []
+    for k, outcome in enumerate(outcomes):
+        think = [10, 1 + k % 2] + [3] * 63
+        if outcome == "same":
+            think[1] = 1
+        if outcome == "truncated":
+            generated.append(think + [3] * 5 + [11, 12])
+        else:
+            answer = {"correct": 12, "same": 12, "wrong": 14, "missing": 15}[outcome]
+            generated.append(think + [11, answer, 999])
+    requests = []
+
+    def generate(batch):
+        assert all(req.max_tokens == 72 for req in batch)
+        start = len(requests)
+        requests.extend(batch)
+        return generated[start : len(requests)]
+
+    summary = screen_hard_rollouts(
+        candidates,
+        tmp_path,
+        model_name_or_path="local",
+        max_new_tokens=72,
+        batch_size=batch,
+        target_problems=target,
+        generator=generate,
+        tokenizer=ScreeningTokenizer(),
+    )
+    assert len(requests) == 2 * len(strata) == len({r.seed for r in requests})
+    assert json.loads((tmp_path / "screening_summary.json").read_text()) == summary
+    return summary
+
+
+def test_screen_hard_complete_records_and_whole_strata(tmp_path, config):
+    strata = ["easy", "hard", "identical"]
+    outcomes = ["correct", "correct", "wrong", "wrong", "missing", "same"]
+    summary = _screen(tmp_path, strata, outcomes)
+    assert summary["selected_strata"] == ["easy", "hard"] and not summary["fallback_reasons"]
+    assert summary["selected"]["all_b_accuracy"] == 0.5
+    counts = summary["strata"]["identical"]
+    assert counts["extract_failed"] == 1 and counts["eligible_t64_diff_pairs"] == 0
+    assert counts["verified_correct"] == 1
+    assert len(read_jsonl(tmp_path / "all_rollouts.jsonl")) == 6
+    assert summary["all_rollouts_sha256"] == file_fingerprint(tmp_path / "all_rollouts.jsonl")
+    cfg = replace(config, paths=replace(config.paths, sample_dir=tmp_path))
+    rows, digest = read_samples(cfg)
+    assert len(rows) == 4 and summary["problem_count"] == 2
+    assert digest == summary["rollouts_sha256"]
+    assert {(r["stratum"], r["status"]) for r in rows} == {
+        ("easy", "verified_correct"),
+        ("hard", "verified_wrong"),
+    }
+    for row in rows:
+        assert row["prompt_token_ids"][-2:] == row["assistant_suffix_token_ids"] == [254, 255]
+        assert row["think_span"] == [1, 65] and row["answer_span"] == [66, 67]
+        assert row["boundary_status"] == "ok" and row["eos_index"] == 67
+        assert row["control_indices"] == [0, 65] and row["finish_reason"] == "stop"
+        assert "".join(row["token_pieces"]) == row["text"]
+    assert _screen(tmp_path, strata, outcomes, batch=1)["rollouts_sha256"] == digest
+
+
+def test_screen_fallback_and_outcome_independent_cap(tmp_path):
+    summary = _screen(tmp_path, ["easy", "long"], ["correct"] * 3 + ["truncated"])
+    assert summary["selected_strata"] == ["long"]
+    assert summary["fallback_reasons"] == ["truncation_share_above_limit"]
+    assert summary["selected"]["truncated"] == 1
+    assert summary["selected"]["truncation_share_among_failures"] == 1
+    truncated = read_jsonl(tmp_path / "rollouts.jsonl")[1]
+    assert truncated["predicted_answer"] == "42" and truncated["finish_reason"] == "length"
+    assert truncated["status"] == "truncated" and truncated["eos_index"] is None
+
+    strata = ["mixed"] * 4
+    labels = ["correct", "wrong"] * 2 + ["correct"] * 2 + ["wrong"] * 2
+    selections = []
+    for outcomes in (labels, labels[4:] + labels[:4]):
+        summary = _screen(tmp_path, strata, outcomes, target=2)
+        assert summary["before_cap"]["problem_count"] == 4 and summary["problem_count"] == 2
+        selections.append([r["rollout_id"] for r in read_jsonl(tmp_path / "rollouts.jsonl")])
+    assert selections[0] == selections[1]
+    empty = _screen(tmp_path, ["short"], ["same", "same"])
+    assert empty["fallback_reasons"] == ["no_eligible_pairs"] and empty["rollout_count"] == 0
+
+
+def test_hard_config_and_unrestricted_local_tfidf(config, tmp_path, monkeypatch):
+    hard = RoutingConfig.from_yaml(EXAMPLE.with_name("config.hard.example.yaml"))
+    assert hard.retrieval.eval_dataset is None and not hard.retrieval.match_level
+    assert hard.scoring.intervention_positions == (64,) and hard.intervene.takeover_tokens == 256
+    path = tmp_path / "pool.jsonl"
+    atomic_jsonl(path, [dict(_pool()[2], level=""), dict(_pool()[-2], level="competition")])
+    monkeypatch.setattr(
+        "exploration.prefix_exemplar_routing.retrieve.load_math500",
+        lambda source: pytest.fail(f"unexpected MATH-500 load for {source}"),
+    )
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    retrieval = replace(hard.retrieval, train_dataset=str(path), embedding_backend="tfidf")
+    cfg = replace(config, retrieval=retrieval)
+    manifest = run_retrieve(cfg)
+    examples, _ = load_exemplars(cfg, manifest["rollouts_sha256"])
+    assert examples["p"]["N"]["level"] == "" and examples["p"]["N"]["problem"] == NEIGHBOR
+    assert examples["p"]["R"]["level"] == "competition"
+    assert manifest["pool_counts"]["held_out_duplicates"] == 0
+    with pytest.raises(ValueError, match="level"):
+        run_retrieve(replace(cfg, retrieval=replace(retrieval, match_level=True)))
+
+
+def test_first_reflection_causal_distinct_offsets_and_budgets(config):
+    cfg = replace(config, scoring=replace(config.scoring, position_coord="first_reflection"))
+
+    class VisiblePrefix(list):
+        def __getitem__(self, key):
+            if isinstance(key, slice):
+                assert key.stop is not None and key.stop <= self.stop
+            else:
+                assert 0 <= key < self.stop
+            return super().__getitem__(key)
+
+    pair = _pair()
+    for row, pieces, stop in zip(
+        pair,
+        [
+            ["<think>", "wait ", "then ", "Wa", "IT", "ing", " HMM", " now"],
+            ["<think>", "a", "wait ", "try", " it", " let me ", "check", "ing"],
+        ],
+        [5, 7],
+        strict=True,
+    ):
+        row["token_pieces"] = VisiblePrefix(pieces)
+        row["token_pieces"].stop = stop
+        row["text"] = "never read a cue from the full text"
+    # 未来的 ing 会改变词边界；触发时只能看到 WaIT 和 let me check。
+    assert eligible_positions(pair, cfg) == {4: [5, 7]}
+    assert not eligible_positions([pair[0], dict(pair[1], eos_index=6)], cfg)
+    assert not eligible_positions([pair[0], dict(pair[1], think_span=[1, 6])], cfg)
+    early = ["<think>", "wait ", "I ", "will ", "await", " analysis", " first", "."]
+    assert not eligible_positions([pair[0], dict(pair[1], token_pieces=early)], cfg)
+    tight = replace(cfg, intervene=replace(cfg.intervene, total_budget=7))
+    assert not eligible_positions(pair, tight)
+    small = replace(cfg, model=replace(cfg.model, max_model_len=20))
+    prompts = [{"B": [0], "N": [0] * length} for length in (11, 9)]
+    assert eligible_positions(pair, small, prompts) == {4: [5, 7]}
+    prompts[1]["N"].append(0)
+    assert not eligible_positions(pair, small, prompts)
+
+    for row in pair:
+        row["token_pieces"] = list(row["token_pieces"])
+    digest = atomic_jsonl(cfg.paths.sample_dir / "rollouts.jsonl", pair)
+    atomic_json(
+        cfg.paths.sample_dir / "sample_manifest.json",
+        {"rollout_count": 2, "rollouts_sha256": digest},
+    )
+    _retrieve(cfg)
+    calls = []
+
+    def score(prompts, prefix, positions):
+        calls.append((prefix, positions))
+        return _scorer(prompts, prefix[:4], [1, 2, 3])
+
+    run_score(cfg, scorer=score, tokenizer=Tokenizer())
+    assert calls == [
+        (pair[0]["completion_token_ids"][:5], [2, 3, 4]),
+        (pair[1]["completion_token_ids"][:7], [4, 5, 6]),
+    ]
+    records = read_jsonl(cfg.paths.output_dir / "routing_scores.jsonl")
+    assert [(r["t"], r["t_idx"]) for r in records] == [(4, 5), (4, 7)]
+
+
+def test_ceiling_crn_full_budget_resume_and_paired_analysis(config):
+    cfg = replace(config, intervene=replace(config.intervene, seeds=(0, 1)))
+    other = "Find red triangle area 5"
+    prompt = Tokenizer().apply_chat_template(build_prompt(other), True, True)
+    samples = _pair() + [
+        dict(r, problem_id="q", problem=other, prompt_token_ids=prompt, rollout_id=f"q:{i}")
+        for i, r in enumerate(_pair())
+    ]
+    digest = atomic_jsonl(cfg.paths.sample_dir / "rollouts.jsonl", samples)
+    atomic_json(
+        cfg.paths.sample_dir / "sample_manifest.json",
+        {"rollout_count": 4, "rollouts_sha256": digest},
+    )
+    _retrieve(cfg)
+    examples, _ = load_exemplars(cfg, digest)
+    root = cfg.paths.output_dir / "ceiling"
+    batches = []
+    good, bad = [11, 12, 999], [13, 11, 999]
+
+    def generate(requests):
+        batches.append(requests)
+        if len(batches) == 2:
+            raise InterruptedError
+        return [
+            good if len(batches) == 1 else bad,
+            good,
+            good if len(batches) <= 3 else bad,
+            [13] * 10 + [11, 12],
+        ]
+
+    with pytest.raises(InterruptedError):
+        run_ceiling(cfg, generator=generate, tokenizer=Tokenizer())
+    partial = json.loads((root / "ceiling_manifest.json").read_text())
+    assert not partial["complete"] and partial["result_count"] == 4
+    assert len(list((root / ".parts").glob("*.jsonl"))) == 1
+    metrics = run_ceiling(cfg, generator=generate, tokenizer=Tokenizer())
+    assert batches[1] == batches[2] and len(batches) == 5
+    for batch, (row, seed) in zip(
+        [batches[0], *batches[2:]], [(r, s) for r in samples[::2] for s in (0, 1)], strict=True
+    ):
+        pid = row["problem_id"]
+        prompts = encode_prompts(Tokenizer(), row, examples[pid], cfg)
+        assert [req.prompt_ids for req in batch] == [prompts[c] for c in CONDITIONS]
+        assert {req.seed for req in batch} == {
+            int(fingerprint([pid, seed, "ceiling"])[:8], 16) % 2**31
+        }
+        assert all(req.max_tokens == cfg.intervene.total_budget for req in batch)
+
+    manifest = json.loads((root / "ceiling_manifest.json").read_text())
+    assert manifest["complete"] and manifest["result_count"] == 16
+    assert manifest["results_sha256"] == file_fingerprint(root / "results.jsonl")
+    results = read_jsonl(root / "results.jsonl")
+    assert all(r["t_idx"] == 0 and not r["handoff_ids"] for r in results)
+    assert metrics == json.loads((root / "metrics.json").read_text()) == run_ceiling(cfg)
+    assert metrics["n_problems"] == 2
+    assert metrics["policies"] == {"All B": 0.25, "All F": 1, "All N": 0.5, "All R": 0}
+    for label, expected in zip(
+        ("NB", "NF", "NR", "FB", "RB", "FR"), (0.25, -0.5, 0.5, 0.75, -0.25, 1), strict=True
+    ):
+        contrast = metrics["contrasts"][f"All {label[0]} - All {label[1]}"]
+        assert contrast["estimate"] == expected and 0 < contrast["p_value"] <= 1
+    assert metrics["contrasts"]["All N - All B"]["ci95"] == [0, 0.5]
+    diag = metrics["diagnostics"]
+    assert diag["B"]["finished_wrong_rate"] == 0.75
+    assert diag["N"]["transitions_vs_B"]["finished_wrong"]["verified_correct"] == 1
+    assert diag["F"]["copying"]["N"]["copied_answer_rate"] == 1
+    assert diag["R"]["truncation_rate"] == 1 and diag["R"]["finished_accuracy"] is None
+    assert diag["R"]["mean_generated_length"] == 12
+    assert "All N - All R" in (root / "report.md").read_text()
+    with pytest.raises(ValueError, match="inputs changed"):
+        run_ceiling(replace(cfg, intervene=replace(cfg.intervene, temperature=0.5)))
+    with (root / "results.jsonl").open("a") as handle:
+        handle.write("\n")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        run_ceiling(cfg)
+
+
+def test_ceiling_checks_student_tokens_and_full_context(config):
+    _retrieve(config)
+    small = replace(config, model=replace(config.model, max_model_len=200))
+    with pytest.raises(ValueError, match="full ceiling budget"):
+        run_ceiling(small, tokenizer=Tokenizer())
+    rows = [dict(row, assistant_suffix_token_ids=[1]) for row in _pair()]
+    digest = atomic_jsonl(config.paths.sample_dir / "rollouts.jsonl", rows)
+    atomic_json(
+        config.paths.sample_dir / "sample_manifest.json",
+        {"rollout_count": 2, "rollouts_sha256": digest},
+    )
+    _retrieve(config)
+    with pytest.raises(ValueError, match="suffix"):
+        run_ceiling(config, tokenizer=Tokenizer())

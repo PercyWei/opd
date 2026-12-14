@@ -64,7 +64,7 @@ class ModelConfig:
 @dataclass(frozen=True)
 class RetrievalConfig:
     train_dataset: str = TRAIN_DATASET
-    eval_dataset: str = EVAL_DATASET
+    eval_dataset: str | None = EVAL_DATASET
     train_split: str = "train"
     eval_split: str = "test"
     embedding_backend: str = "tfidf"
@@ -77,12 +77,15 @@ class RetrievalConfig:
     max_sim_placebo: float = 0.20
     min_sim_neighbor: float = 0.35
     seed: int = 42
+    match_level: bool = True
 
     def __post_init__(self):
         _nonempty(self.train_dataset, "retrieval.train_dataset")
-        _nonempty(self.eval_dataset, "retrieval.eval_dataset")
         validate_train_source(self.train_dataset, "retrieval.train_dataset")
-        validate_eval_source(self.eval_dataset, "retrieval.eval_dataset")
+        if self.eval_dataset is not None:
+            _nonempty(self.eval_dataset, "retrieval.eval_dataset")
+            validate_eval_source(self.eval_dataset, "retrieval.eval_dataset")
+        _boolean(self.match_level, "retrieval.match_level")
         _choice(self.train_split, "retrieval.train_split", ("train",))
         _choice(self.eval_split, "retrieval.eval_split", ("test",))
         _choice(self.embedding_backend, "retrieval.embedding_backend", ("tfidf", "hf_embed"))
@@ -131,7 +134,11 @@ class ScoringConfig:
         _integers(positions, "scoring.intervention_positions", 1)
         if tuple(sorted(positions)) != positions:
             raise ValueError("scoring.intervention_positions must be sorted")
-        _choice(self.position_coord, "scoring.position_coord", ("completion_idx", "think_offset"))
+        _choice(
+            self.position_coord,
+            "scoring.position_coord",
+            ("completion_idx", "think_offset", "first_reflection"),
+        )
         _integer(self.window_size, "scoring.window_size", 1)
         _choice(self.score_metric, "scoring.score_metric", ("forward_kl_mean", "logprob_gain_mean"))
         _integer(self.chunk_size, "scoring.chunk_size", 1)

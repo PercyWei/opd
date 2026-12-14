@@ -1,0 +1,39 @@
+paths:
+  sample_dir: outputs/exp03_hard_screen
+  output_dir: outputs/exp03_hard_routing
+model:
+  model_name_or_path: Qwen/Qwen3-4B
+  max_model_len: 16384
+  enable_thinking: true
+retrieval:
+  train_dataset: data/processed/exp03_hard/exemplar_pool.jsonl
+  eval_dataset: null
+  match_level: false
+  embedding_backend: hf_embed
+  embedding_model: /root/rivermind-data/models/Qwen3-Embedding-0.6B
+  embedding_batch_size: 64
+  dedup_threshold: 0.95
+  min_sim_neighbor: 0.35
+  max_sim_placebo: 0.20
+  placebo_length_tol: 0.25
+  seed: 42
+wrapper:
+  style: e2opsd_native
+scoring:
+  position_coord: think_offset
+  intervention_positions: [64]
+  window_size: 64
+  score_metric: logprob_gain_mean
+intervene:
+  backend: vllm
+  takeover_tokens: 256
+  total_budget: 8192
+  seeds: [0, 1]
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 20
+  batch_size: 256
+analyze:
+  bootstrap_replicates: 1000
+  permutation_replicates: 2000
+  seed: 42

@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -19,6 +20,10 @@ from .config import RoutingConfig, read_samples
 from .prompts import encode_prompts, load_tokenizer
 from .retrieve import load_exemplars
 
+_CUES = ("wait", "alternatively", "hold on", "hmm", "let me reconsider", "let me check", "actually")
+_REFLECTION = re.compile(r"\b(?:" + "|".join(_CUES) + r")\b", re.IGNORECASE)
+_MAX_CUE_LEN = max(map(len, _CUES))
+
 
 def rollout_pairs(rows):
     grouped = defaultdict(list)
@@ -32,6 +37,17 @@ def rollout_pairs(rows):
         yield pid, sorted(pair, key=lambda row: row["rollout_id"])
 
 
+def _first_reflection(pieces, min_idx, end):
+    # 只需保留可能跨 token 的最长短语及其左侧词边界。右侧词边界按当前前缀判定。
+    tail = "".join(pieces[: min_idx - 1])[-_MAX_CUE_LEN:]
+    for idx in range(min_idx, end + 1):
+        text = tail + pieces[idx - 1]
+        if any(match.end() > len(tail) for match in _REFLECTION.finditer(text)):
+            return idx
+        tail = text[-_MAX_CUE_LEN:]
+    return None
+
+
 def _index(row, t, scoring):
     span = row.get("think_span")
     if not isinstance(span, list) or len(span) != 2 or any(type(v) is not int for v in span):
@@ -39,10 +55,14 @@ def _index(row, t, scoring):
     start, end = span
     if not 0 <= start < end <= len(row["completion_token_ids"]):
         return None
-    idx = start + t if scoring.position_coord == "think_offset" else t
+    idx = t if scoring.position_coord == "completion_idx" else start + t
     eos = row["eos_index"]
-    if idx - scoring.window_size < start or idx > end or (eos is not None and idx > eos):
+    if eos is not None:
+        end = min(end, eos)
+    if idx - scoring.window_size < start or idx > end:
         return None
+    if scoring.position_coord == "first_reflection":
+        return _first_reflection(row["token_pieces"], idx, end)
     return idx
 
 
@@ -51,19 +71,22 @@ def eligible_positions(pair, config, prompts=None):
     settings, limit = config.intervene, config.model.max_model_len
     plan = {}
     for t in config.scoring.intervention_positions:
-        indices = [_index(row, t, config.scoring) for row in pair]
-        if any(idx is None or idx >= settings.total_budget for idx in indices):
-            continue
-        prefixes = []
-        for i, (row, idx) in enumerate(zip(pair, indices, strict=True)):
+        indices = []
+        for i, row in enumerate(pair):
+            idx = _index(row, t, config.scoring)
+            if idx is None or idx >= settings.total_budget:
+                break
             ids = prompts[i] if prompts is not None else {"B": row["prompt_token_ids"]}
             takeover = min(settings.takeover_tokens, settings.total_budget - idx)
             if len(ids["B"]) + settings.total_budget > limit:
                 break
             if any(len(prompt) + idx + takeover > limit for prompt in ids.values()):
                 break
-            prefixes.append(row["completion_token_ids"][:idx])
-        if len(prefixes) == 2 and prefixes[0] != prefixes[1]:
+            indices.append(idx)
+        if len(indices) == 2 and (
+            pair[0]["completion_token_ids"][: indices[0]]
+            != pair[1]["completion_token_ids"][: indices[1]]
+        ):
             plan[t] = indices
     return plan
 

@@ -1,4 +1,4 @@
-"""按目标题锁定同难度近邻和非近邻例题，两条轨迹共享一次检索。"""
+"""按目标题锁定近邻和非近邻例题，两条轨迹共享一次检索。"""
 
 import json
 import math
@@ -33,7 +33,7 @@ from .prompts import FIXED_EXEMPLAR
 _TERM = re.compile(r"\\[a-z]+|[^\W\d_]+|\d+(?:\.\d+)?|[+*/=<>^%-]")
 
 
-def _prepare_pool(rows, held_out):
+def _prepare_pool(rows, held_out, match_level=True):
     cleaned = (dict(row, problem=clean_pi(row["problem"])) for row in rows)
     rows, counts = deduplicate_training_rows(cleaned, held_out)
     fixed_key = normalize_problem(FIXED_EXEMPLAR["problem"])
@@ -46,8 +46,11 @@ def _prepare_pool(rows, held_out):
             counts["fixed_duplicates"] += 1
             continue
         solution = clean_pi(row["solution"])
-        if not solution or not row["level"]:
-            raise ValueError("MATH pool requires nonempty problem, solution and level")
+        level = row.get("level") or ""
+        if not solution:
+            raise ValueError("exemplar pool requires nonempty solutions")
+        if match_level and not level:
+            raise ValueError("match_level requires a nonempty exemplar level")
         answer = clean_pi(row.get("answer") or "") or extract_boxed_answer(solution)
         if not answer:
             counts["missing_answers"] += 1
@@ -58,12 +61,12 @@ def _prepare_pool(rows, held_out):
                 "problem": problem,
                 "solution": solution,
                 "answer": answer,
-                "level": row["level"],
+                "level": level,
             }
         )
     counts["usable"] = len(pool)
     if not pool:
-        raise ValueError("no usable exemplars after MATH-500 exclusion and deduplication")
+        raise ValueError("no usable exemplars after exclusion and deduplication")
     return sorted(pool, key=lambda row: row["problem_id"]), counts
 
 
@@ -171,7 +174,7 @@ def _select(target, pool, similarities, settings):
     neighbors, placebos = [], []
     for row, sim in zip(pool, similarities, strict=True):
         if (
-            row["level"] != target["level"]
+            (settings.match_level and row["level"] != target["level"])
             or row["problem_id"] == pid
             or sim >= settings.dedup_threshold
             or normalize_problem(row["problem"]) == key
@@ -235,12 +238,14 @@ def run_retrieve(config: RoutingConfig, logger=None, pool=None, held_out=None) -
         held_out=settings.eval_dataset,
         problems=len(targets),
     ):
+        if settings.eval_dataset is None:
+            held_out = []
         if pool is None:
             pool = _load_training_rows(settings.train_dataset)
             if held_out is None:
                 held_out = load_math500(settings.eval_dataset)
-        pool, counts = _prepare_pool(pool, [] if held_out is None else held_out)
-        logger.info("Prepared MATH pool", **counts)
+        pool, counts = _prepare_pool(pool, held_out or [], settings.match_level)
+        logger.info("Prepared exemplar pool", **counts)
         scores = _similarities(
             config,
             [row["problem"] for row in pool],
