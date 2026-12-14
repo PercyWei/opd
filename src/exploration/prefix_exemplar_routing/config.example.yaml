@@ -1,0 +1,52 @@
+paths:
+  sample_dir: outputs/effort_pi_qwen3_4b
+  output_dir: outputs/exp03_prefix_exemplar_routing
+  pool_cache_dir: null
+model:
+  model_name_or_path: Qwen/Qwen3-4B
+  tokenizer_name_or_path: null
+  max_model_len: 16384
+  dtype: bfloat16
+  enable_thinking: true
+  tensor_parallel_size: 1
+  gpu_memory_utilization: 0.9
+  trust_remote_code: true
+retrieval:
+  train_dataset: DigitalLearningGmbH/MATH-lighteval
+  eval_dataset: HuggingFaceH4/MATH-500
+  train_split: train
+  eval_split: test
+  embedding_backend: tfidf
+  embedding_model: Qwen/Qwen3-Embedding-0.6B
+  embedding_batch_size: 64
+  dedup_threshold: 0.95
+  neighbor_selection: top1
+  neighbor_topk: 3
+  placebo_length_tol: 0.25
+  max_sim_placebo: 0.20
+  min_sim_neighbor: 0.35
+  seed: 42
+wrapper:
+  style: neutral
+scoring:
+  intervention_positions: [256, 512]
+  position_coord: completion_idx
+  window_size: 64
+  score_metric: forward_kl_mean  # 文档 §3.3 的对数似然差选 logprob_gain_mean
+  chunk_size: 512
+  temperature: 1.0
+intervene:
+  backend: vllm
+  takeover_tokens: 64
+  total_budget: 8192
+  seeds: [0, 1]
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 20
+  repetition_penalty: 1.0
+  require_prompt_suffix_match: true
+  batch_size: 16
+analyze:
+  bootstrap_replicates: 1000
+  permutation_replicates: 2000
+  seed: 42
